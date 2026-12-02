@@ -407,7 +407,7 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
 
   // 'time' = HH:MM offsets, 'days' = whole days. One switch for the whole list, so
   // a group is staggered in one unit rather than a mix nobody can read back.
-  const [mode, setMode] = useState('time');
+  const [mode, setMode] = useState('days');
   const [shiftText, setShiftText] = useState({});
   // Each aircraft's name as it will read after the write, seeded with what it is
   // called now — so an edit is a rename and a cleared field a deliberate erase.
@@ -535,16 +535,32 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
   // Newly selected aircraft bring their current name into the field. Aircraft that
   // were deselected keep theirs, so re-picking one restores the edit rather than
   // silently reverting it.
+  // An aircraft without a name gets its place in the rotation (the source is 1,
+  // so the first copy is 2).
   useEffect(() => {
     setNameText(prev => {
       const next = { ...prev };
       let changed = false;
-      for (const ac of selectedTargets) {
-        if (!(ac.id in next)) { next[ac.id] = ac.name || ''; changed = true; }
-      }
+      selectedTargets.forEach((ac, i) => {
+        if (!(ac.id in next)) { next[ac.id] = ac.name || String(i + 2); changed = true; }
+      });
       return changed ? next : prev;
     });
   }, [selectedTargets]);
+
+  // In Days mode each newly selected aircraft is staggered one day further than
+  // the one before (1, 2, 3 …). Fields already filled in are left alone.
+  useEffect(() => {
+    if (mode !== 'days') return;
+    setShiftText(prev => {
+      const next = { ...prev };
+      let changed = false;
+      selectedTargets.forEach((ac, i) => {
+        if (!(ac.id in next)) { next[ac.id] = String(i + 1); changed = true; }
+      });
+      return changed ? next : prev;
+    });
+  }, [selectedTargets, mode]);
 
   // The name only travels with the request when it actually differs — an unchanged
   // field must not turn into a write that touches every aircraft in the group.

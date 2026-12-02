@@ -535,18 +535,33 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
   // Newly selected aircraft bring their current name into the field. Aircraft that
   // were deselected keep theirs, so re-picking one restores the edit rather than
   // silently reverting it.
-  // An aircraft without a name gets its place in the rotation (the source is 1,
-  // so the first copy is 2).
+  // Name suggestion from the source's name: a trailing number counts on
+  // ("JFK/EWR-LHR-1" → "-2", "-3" …). Without a trailing number the source's
+  // name gets "-2", "-3" …; without a source name an unnamed aircraft gets its
+  // place in the rotation (2, 3 …) and a named one keeps its name. Suggestions
+  // follow a change of source; a name typed by hand is never replaced.
+  const autoNames = useRef(new Map());   // aircraft id → name we filled in
   useEffect(() => {
+    const srcName = (source?.name || '').trim();
+    const m = srcName.match(/^(.*?)(\d+)$/);
+    const suggest = (ac, i) => {
+      if (m) return `${m[1]}${parseInt(m[2], 10) + i + 1}`;
+      if (srcName) return `${srcName}-${i + 2}`;
+      return ac.name || String(i + 2);
+    };
     setNameText(prev => {
       const next = { ...prev };
       let changed = false;
       selectedTargets.forEach((ac, i) => {
-        if (!(ac.id in next)) { next[ac.id] = ac.name || String(i + 2); changed = true; }
+        const untouched = !(ac.id in next) || next[ac.id] === autoNames.current.get(ac.id);
+        if (!untouched) return;
+        const v = suggest(ac, i);
+        autoNames.current.set(ac.id, v);
+        if (next[ac.id] !== v) { next[ac.id] = v; changed = true; }
       });
       return changed ? next : prev;
     });
-  }, [selectedTargets]);
+  }, [selectedTargets, source]);
 
   // In Days mode each newly selected aircraft is staggered one day further than
   // the one before (1, 2, 3 …). Fields already filled in are left alone.

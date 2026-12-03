@@ -2793,12 +2793,10 @@ function AircraftDetail({ aircraftId, airline, onBack, onNavigateToAirport }) {
                         onClick={() => openEditModal(f)}>
                         <span className="ad-grid-fn">{f.flight_number}</span>
                         {f.height > 24 && <span className="ad-grid-rt">{f.departure_airport}→{f.arrival_airport}</span>}
-                        {f.height > 38 && (
-                          <span className="ad-grid-tm">{f.departure_time}{f.depLocal && ` (${f.depLocal})`}</span>
-                        )}
-                        {f.height > 50 && (
-                          <span className="ad-grid-tm">{f.arrival_time}{f.arrLocal && ` (${f.arrLocal})`}</span>
-                        )}
+                        {f.height > 38 && <span className="ad-grid-tm">{f.departure_time}</span>}
+                        {f.height > 48 && f.depLocal && <span className="ad-grid-tm ad-grid-tm--local">({f.depLocal})</span>}
+                        {f.height > 60 && <span className="ad-grid-tm">{f.arrival_time}</span>}
+                        {f.height > 70 && f.arrLocal && <span className="ad-grid-tm ad-grid-tm--local">({f.arrLocal})</span>}
                         <button className="ad-grid-del"
                           title="Delete flight"
                           onClick={e => { e.stopPropagation(); handleDeleteFlight(f.id); }}>
@@ -2823,9 +2821,8 @@ function AircraftDetail({ aircraftId, airline, onBack, onNavigateToAirport }) {
                         onClick={() => openEditModal(f)}>
                         <span className="ad-grid-fn">{f.flight_number}</span>
                         {f.overflowHeight > 24 && <span className="ad-grid-rt">→{f.arrival_airport}</span>}
-                        {f.overflowHeight > 40 && (
-                          <span className="ad-grid-tm">until {f.arrival_time}{f.arrLocal && ` (${f.arrLocal})`}</span>
-                        )}
+                        {f.overflowHeight > 40 && <span className="ad-grid-tm">until {f.arrival_time}</span>}
+                        {f.overflowHeight > 50 && f.arrLocal && <span className="ad-grid-tm ad-grid-tm--local">({f.arrLocal})</span>}
                         <button className="ad-grid-next-dep" title={`Schedule next from ${f.arrival_airport}`}
                           onClick={e => { e.stopPropagation(); fillNextDep(f, f.overflowDayIndex); }}>
                           <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor">
@@ -2861,8 +2858,10 @@ function AircraftDetail({ aircraftId, airline, onBack, onNavigateToAirport }) {
                         title={`${b.flight_number}: ${b.departure_airport}→${b.arrival_airport}\nDrag across days and times · Shift = 5-min steps\nDep ${b.departure_time}\nArr ${b.arrival_time}`}>
                         <span className="ad-grid-fn">{b.flight_number}</span>
                         {b.height > 24 && <span className="ad-grid-rt">{b.departure_airport}→{b.arrival_airport}</span>}
-                        {b.height > 38 && <span className="ad-grid-tm">{b.departure_time}{b.depLocal && ` (${b.depLocal})`}</span>}
-                        {b.height > 50 && <span className="ad-grid-tm">{b.arrival_time}{b.arrLocal && ` (${b.arrLocal})`}</span>}
+                        {b.height > 38 && <span className="ad-grid-tm">{b.departure_time}</span>}
+                        {b.height > 48 && b.depLocal && <span className="ad-grid-tm ad-grid-tm--local">({b.depLocal})</span>}
+                        {b.height > 60 && <span className="ad-grid-tm">{b.arrival_time}</span>}
+                        {b.height > 70 && b.arrLocal && <span className="ad-grid-tm ad-grid-tm--local">({b.arrLocal})</span>}
                       </div>
                     ))}
                     {eOverflowBars.map(b => (
@@ -4648,6 +4647,7 @@ const styles = `
   .ad-grid-fn { font-size: 9px; font-weight: 700; color: white; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
   .ad-grid-rt { font-size: 8px; color: rgba(255,255,255,0.85); white-space: nowrap; overflow: hidden; line-height: 1.2; }
   .ad-grid-tm { font-size: 8px; color: rgba(255,255,255,0.7); white-space: nowrap; overflow: hidden; font-family: monospace; line-height: 1.2; }
+  .ad-grid-tm--local { opacity: 0.75; margin-top: -1px; }
   .ad-grid-empty { padding: 2rem; text-align: center; color: #999; font-size: 0.85rem; }
 
   /* Form card */

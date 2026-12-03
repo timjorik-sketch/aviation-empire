@@ -425,12 +425,7 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
   const [crewHiring, setCrewHiring] = useState(false);
   const [crewError, setCrewError]   = useState('');
 
-  const [plan, setPlan] = useState(null);
-  const [computing, setComputing] = useState(false);
   const [committing, setCommitting] = useState(false);
-  const [openTargets, setOpenTargets] = useState(() => new Set());
-
-  const clearPlan = useCallback(() => { setPlan(null); setOpenTargets(new Set()); }, []);
 
   // Aircraft that can hold a weekly schedule at all: on the books, not sold off,
   // and already delivered.
@@ -454,7 +449,7 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
   // ── Source week ───────────────────────────────────────────────────────────
   const selectSource = async (id) => {
     setSourceId(id);
-    setSrcSchedule([]); setSrcMaint([]); clearPlan();
+    setSrcSchedule([]); setSrcMaint([]);
     setTargetIds(ids => ids.filter(x => x !== parseInt(id)));
     setError(''); setSuccess('');
     if (!id) return;
@@ -501,7 +496,6 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
   );
 
   const toggleTarget = (id) => {
-    clearPlan();
     setTargetIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]);
   };
   const toggleBase = (key) => {
@@ -512,7 +506,6 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
     });
   };
   const toggleBaseSelection = (group, on) => {
-    clearPlan();
     const ids = group.aircraft.map(a => a.id);
     setTargetIds(prev => on ? [...new Set([...prev, ...ids])] : prev.filter(id => !ids.includes(id)));
   };
@@ -659,13 +652,15 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
     if (next === mode) return;
     setMode(next);
     setShiftText({});
-    clearPlan();
   };
 
   const activeTargets = selectedTargets.filter(a => a.is_active);
 
-  // ── Plan ──────────────────────────────────────────────────────────────────
-  const computePlan = async () => {
+  // ── Copy ──────────────────────────────────────────────────────────────────
+  // One click writes the copy. The server rebuilds and checks every target
+  // itself and writes nothing if any of them can't take the schedule, naming
+  // those aircraft — so there is no separate preview step.
+  const copyNow = async () => {
     setError(''); setSuccess('');
     if (!source) { setError('Select the aircraft whose schedule you want to copy.'); return; }
     if (srcSchedule.length === 0 && srcMaint.length === 0) {
@@ -674,28 +669,9 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
     if (selectedTargets.length === 0) { setError('Select at least one aircraft to copy onto.'); return; }
     if (badOffsets.length) { setError('Fix the offsets marked in red first.'); return; }
 
-    setComputing(true);
-    const res = await request('/api/aircraft-groups/copy-plan', {
-      source_aircraft_id: source.id,
-      targets: targetPayload(),
-    }, setError);
-    setComputing(false);
-    if (!res) return;
-    if (!res.ok) { setError(res.data?.error || `Could not build the copy (HTTP ${res.status})`); return; }
-
-    setPlan(res.data);
-    setOpenTargets(new Set(res.data.targets.map(t => t.aircraft_id)));
-  };
-
-  const blocked = plan ? plan.targets.filter(t => t.error) : [];
-
-  const commitCopy = async () => {
-    setError(''); setSuccess('');
     setCommitting(true);
-    // The same payload the preview was built from, so what is written is what was
-    // shown — the names included.
     const res = await request('/api/aircraft-groups/copy-commit', {
-      source_aircraft_id: plan.source.aircraft_id,
+      source_aircraft_id: source.id,
       targets: targetPayload(),
       activate,
     }, setError);
@@ -714,19 +690,10 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
     if (failed.length) {
       setError(`Not activated: ${failed.map(f => `${f.registration} (${f.error})`).join(', ')}`);
     }
-    clearPlan();
     setTargetIds([]);
     setShiftText({});
     setNameText({});
     onWritten?.();
-  };
-
-  const toggleTargetOpen = (id) => {
-    setOpenTargets(s => {
-      const next = new Set(s);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
   };
 
   const BoxBar = ({ n, title, right }) => (
@@ -928,14 +895,14 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
                     <input
                       className="ag-name-inp" type="text" maxLength={60} placeholder="No name"
                       value={nameText[ac.id] ?? ac.name ?? ''}
-                      onChange={e => { clearPlan(); setNameText(n => ({ ...n, [ac.id]: e.target.value })); }}
+                      onChange={e => { setNameText(n => ({ ...n, [ac.id]: e.target.value })); }}
                     />
                     <input
                       className={`ag-shift-inp${parsed.error ? ' ag-shift-inp--bad' : ''}`}
                       type="text"
                       placeholder={mode === 'days' ? '0' : '00:00'}
                       value={shiftText[ac.id] ?? ''}
-                      onChange={e => { clearPlan(); setShiftText(t => ({ ...t, [ac.id]: e.target.value })); }}
+                      onChange={e => { setShiftText(t => ({ ...t, [ac.id]: e.target.value })); }}
                     />
                     <span className="ag-shift-unit">{mode === 'days' ? 'days' : 'hh:mm'}</span>
                     {parsed.error
@@ -984,99 +951,18 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
             </div>
           )}
 
-          <button className="ag-btn-primary ag-btn-block" style={{ marginTop: '1.25rem' }}
-            onClick={computePlan}
-            disabled={computing || !source || selectedTargets.length === 0 || badOffsets.length > 0}>
-            {computing ? 'Calculating…' : 'Plan copy'}
+          <div className="ag-hint" style={{ marginTop: '1.25rem' }}>
+            Writes straight away and replaces the whole weekly schedule (flights and maintenance)
+            of every selected aircraft. If one of them can't take it, nothing is written.
+          </div>
+          <button className="ag-btn-primary ag-btn-block" style={{ marginTop: '0.75rem' }}
+            onClick={copyNow}
+            disabled={committing || !source || selectedTargets.length === 0 || badOffsets.length > 0}>
+            {committing ? 'Writing…' : `Copy onto ${selectedTargets.length || ''} aircraft`.replace('  ', ' ')}
           </button>
         </div>
       </section>
 
-      {/* ── Result ──────────────────────────────────────────────────────── */}
-      {plan && (
-        <section className="ag-box" style={{ marginBottom: '2rem' }}>
-          <BoxBar title="Copy preview"
-            right={`from ${plan.source.registration} · ${plan.source.leg_count} flights`} />
-          <div className="ag-boxbody">
-            {blocked.length > 0 && (
-              <div className="ag-alert ag-alert--error" style={{ marginBottom: '1rem' }}>
-                {blocked.length} selected aircraft cannot take this schedule. Deselect
-                {blocked.length === 1 ? ' it' : ' them'} above and plan again.
-              </div>
-            )}
-
-            <div className="ag-bases">
-              {plan.targets.map(t => {
-                const open = openTargets.has(t.aircraft_id);
-                const legs = t.legs
-                  .slice()
-                  .sort((x, y) => (x.day_of_week * 1440 + (hhmmToMin(x.departure_time) ?? 0))
-                                - (y.day_of_week * 1440 + (hhmmToMin(y.departure_time) ?? 0)))
-                  .map((l, i) => ({ ...l, uid: `${t.aircraft_id}-${i}` }));
-                return (
-                  <div key={t.aircraft_id} className="ag-base">
-                    <div className="ag-base-hd" onClick={() => toggleTargetOpen(t.aircraft_id)}>
-                      <span className="ag-base-chevron">{open ? '▼' : '▶'}</span>
-                      <span className="ag-base-iata">{t.registration}</span>
-                      {t.name && <span className="ag-base-name">{t.name}</span>}
-                      <span className="ag-shift-tag">{offsetLabel(t.shift_minutes)}</span>
-                      <span className="ag-acc-meta">
-                        {t.error
-                          ? <span className="ag-missing">cannot take this schedule</span>
-                          : `${t.legs.length} flights${t.maintenance ? ' · maintenance' : ''}`}
-                      </span>
-                    </div>
-                    {open && (
-                      <div className="ag-base-body ag-plan-body">
-                        {t.error && <div className="ag-note ag-note--warn">⚠ {t.error}</div>}
-                        {t.warnings.map((w, i) => (
-                          <div key={i} className="ag-note ag-note--warn" style={{ marginBottom: '0.5rem' }}>⚠ {w}</div>
-                        ))}
-                        {!t.error && (<>
-                          <div className="ag-tzhint">
-                            All times in {t.home_airport || 'Berlin'} local time
-                          </div>
-                          <WeekGrid legs={legs} maintenance={t.maintenance}
-                            offset={offsetOf(t.home_airport)} />
-                          <table className="ag-legs">
-                            <thead>
-                              <tr><th>Day</th><th>Flight</th><th>Leg</th><th>Departure</th><th>Arrival</th></tr>
-                            </thead>
-                            <tbody>
-                              {legs.map(l => (
-                                <tr key={l.uid}>
-                                  <td>{DAYS[l.day_of_week]}</td>
-                                  <td className="ag-mono">{l.flight_number}</td>
-                                  <td>{l.departure_airport} → {l.arrival_airport}</td>
-                                  <td className="ag-mono">{l.departure_time}</td>
-                                  <td className="ag-mono ag-muted">{l.arrival_time}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </>)}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="ag-commit">
-              <div className="ag-commit-note">
-                Writing replaces the whole weekly schedule of every listed aircraft — flights and
-                maintenance. {activate
-                  ? 'All of them are then put into operation; any that cannot be are reported and stay grounded.'
-                  : 'Aircraft that were grounded stay grounded with the new schedule written.'}
-              </div>
-              <button className="ag-btn-primary" onClick={commitCopy}
-                disabled={committing || blocked.length > 0 || plan.targets.length === 0}>
-                {committing ? 'Writing…' : `Confirm & copy onto ${plan.targets.length} aircraft`}
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
 
       {/* ── Crew dialog ─────────────────────────────────────────────────── */}
       {crewModal && (

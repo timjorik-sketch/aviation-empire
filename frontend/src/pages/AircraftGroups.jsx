@@ -416,14 +416,9 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
   // a separate decision the player makes on purpose.
   const [activate, setActivate] = useState(false);
 
-  // Crewing dialog. Opens by itself the moment activation is asked for and the
-  // crew is not there, because that is when the gap turns into a problem — and
-  // the fix is two clicks away rather than on another page.
-  const [crewModal, setCrewModal]   = useState(null);   // null | number[] of aircraft ids
-  const [crewQuotes, setCrewQuotes] = useState(null);
-  const [crewLoading, setCrewLoading] = useState(false);
-  const [crewHiring, setCrewHiring] = useState(false);
-  const [crewError, setCrewError]   = useState('');
+  // Crew for the selected aircraft that have none: priced by the server as soon
+  // as they are selected (shown above the button) and hired by the copy itself.
+  const [crewQuote, setCrewQuote] = useState(null);   // { quotes, weekly_cost } for needCrew
 
   const [committing, setCommitting] = useState(false);
 
@@ -587,7 +582,7 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
   const missingFor = (ac) => {
     const gaps = [];
     if (!ac.airline_cabin_profile_id) gaps.push('cabin profile');
-    if (!ac.crew_assigned) gaps.push('crew');
+    // Missing crew is not a gap: the copy hires it (see hireMissingCrew).
     return gaps;
   };
   const notReady = activate ? selectedTargets.filter(ac => missingFor(ac).length) : [];
@@ -595,55 +590,45 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
 
   // The quote is the server's, not a copy of the cabin-crew rules living here: it
   // says how many crew each aircraft needs, what they cost per week, and which
-  // aircraft cannot be crewed yet at all.
-  const openCrewModal = useCallback(async (aircraft) => {
-    const ids = aircraft.map(a => a.id);
-    if (ids.length === 0) return;
-    setCrewModal(ids);
-    setCrewQuotes(null); setCrewError(''); setCrewLoading(true);
-    const res = await request('/api/personnel/crew-quote', { aircraft_ids: ids }, setCrewError);
-    setCrewLoading(false);
-    if (!res) return;
-    if (!res.ok) { setCrewError(res.data?.error || `Could not price the crew (HTTP ${res.status})`); return; }
-    setCrewQuotes(res.data);
-  }, []);
+  // aircraft cannot be crewed yet at all (no cabin profile).
+  const needCrewKey = needCrew.map(a => a.id).join(',');
+  useEffect(() => {
+    if (!needCrewKey) { setCrewQuote(null); return; }
+    let cancelled = false;
+    request('/api/personnel/crew-quote', { aircraft_ids: needCrewKey.split(',').map(Number) }, () => {})
+      .then(res => { if (!cancelled) setCrewQuote(res?.ok ? res.data : null); });
+    return () => { cancelled = true; };
+  }, [needCrewKey]);
+  const crewHireable = (crewQuote?.quotes || []).filter(q => q.can_hire);
+  const crewBlocked = (crewQuote?.quotes || []).filter(q => !q.can_hire && !/already/i.test(q.reason || ''));
+  const crewTotals = crewHireable.reduce((t, q) => ({
+    cockpit: t.cockpit + (q.cockpit_count || 0),
+    cabin: t.cabin + (q.cabin_count || 0),
+    weekly: t.weekly + (q.weekly_cost || 0),
+  }), { cockpit: 0, cabin: 0, weekly: 0 });
 
-  // Ticking the box is the moment the missing crew starts to matter, so that is
-  // when the dialog shows up.
-  const onActivateChange = (on) => {
-    setActivate(on);
-    if (on && needCrew.length > 0) openCrewModal(needCrew);
-  };
-
-  // Hired one at a time: /hire is per aircraft, and a failure on one (no cabin
-  // profile) must not stop the rest from being crewed.
-  const hireCrew = async () => {
-    const hireable = (crewQuotes?.quotes || []).filter(q => q.can_hire);
-    if (hireable.length === 0) return;
-    setCrewHiring(true); setCrewError('');
+  // Hired one at a time: /hire is per aircraft, and a failure on one must not
+  // stop the rest. Returns a summary line for the success message.
+  const hireMissingCrew = async () => {
+    if (!needCrew.length) return { line: '', failed: [] };
+    const qRes = await request('/api/personnel/crew-quote', { aircraft_ids: needCrew.map(a => a.id) }, () => {});
+    const quotes = (qRes?.ok ? qRes.data.quotes : []).filter(q => q.can_hire);
     const failed = [];
-    for (const q of hireable) {
+    let cockpit = 0, cabin = 0, weekly = 0, hired = 0;
+    for (const q of quotes) {
       try {
         const res = await fetch(`${API_URL}/api/personnel/hire/${q.aircraft_id}`, { method: 'POST', headers });
-        const data = await res.json();
-        if (!res.ok) failed.push(`${q.registration} (${data.error || `HTTP ${res.status}`})`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { failed.push(`${q.registration} (${data.error || `HTTP ${res.status}`})`); continue; }
+        hired++; cockpit += q.cockpit_count || 0; cabin += q.cabin_count || 0; weekly += q.weekly_cost || 0;
       } catch (err) {
         failed.push(`${q.registration} (${err.message})`);
       }
     }
-    setCrewHiring(false);
-    // crew_assigned is read off the fleet list, so it has to catch up before the
-    // rows and the warning can tell the truth again.
-    await onWritten?.();
-    if (failed.length) {
-      setCrewError(`Not crewed: ${failed.join(', ')}`);
-      // Re-price so the dialog shows what is still outstanding.
-      const res = await request('/api/personnel/crew-quote', { aircraft_ids: crewModal }, setCrewError);
-      if (res?.ok) setCrewQuotes(res.data);
-      return;
-    }
-    setSuccess(`Crew hired for ${hireable.length} aircraft.`);
-    setCrewModal(null); setCrewQuotes(null);
+    const line = hired
+      ? ` Crew hired for ${hired} aircraft: ${cockpit} cockpit + ${cabin} cabin crew, $${weekly.toLocaleString()} / week.`
+      : '';
+    return { line, failed };
   };
 
   // The unit changes what the same digits mean, so the fields start over rather
@@ -670,6 +655,8 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
     if (badOffsets.length) { setError('Fix the offsets marked in red first.'); return; }
 
     setCommitting(true);
+    // Crew first, so aircraft put into operation by the copy have it.
+    const crew = await hireMissingCrew();
     const res = await request('/api/aircraft-groups/copy-commit', {
       source_aircraft_id: source.id,
       targets: targetPayload(),
@@ -677,7 +664,12 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
     }, setError);
     setCommitting(false);
     if (!res) return;
-    if (!res.ok) { setError(res.data?.error || `Could not write the copy (HTTP ${res.status})`); return; }
+    if (!res.ok) {
+      setError((res.data?.error || `Could not write the copy (HTTP ${res.status})`)
+        + (crew.line ? ` (${crew.line.trim()})` : ''));
+      onWritten?.();
+      return;
+    }
 
     // left_grounded is not a failure: an aircraft that was parked before the copy
     // stays parked, schedule written, for the player to activate.
@@ -686,10 +678,11 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
     const minsToGen = ((13 - new Date().getMinutes()) + 60) % 60 || 60;
     setSuccess(res.data.message + (reactivated
       ? ` — flights for the ${reactivated} reactivated aircraft are created at the next :13 (in ${minsToGen} min).`
-      : ''));
-    if (failed.length) {
-      setError(`Not activated: ${failed.map(f => `${f.registration} (${f.error})`).join(', ')}`);
-    }
+      : '') + crew.line);
+    const problems = [];
+    if (failed.length) problems.push(`Not activated: ${failed.map(f => `${f.registration} (${f.error})`).join(', ')}`);
+    if (crew.failed.length) problems.push(`Crew not hired: ${crew.failed.join(', ')}`);
+    if (problems.length) setError(problems.join(' · '));
     setTargetIds([]);
     setShiftText({});
     setNameText({});
@@ -919,7 +912,7 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
 
           {selectedTargets.length > 0 && (
             <label className="ag-check">
-              <input type="checkbox" checked={activate} onChange={e => onActivateChange(e.target.checked)} />
+              <input type="checkbox" checked={activate} onChange={e => setActivate(e.target.checked)} />
               <span>
                 <strong>Put into operation after writing</strong>
                 <em>
@@ -935,11 +928,6 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
               ⚠ {notReady.length} of the selected aircraft cannot be put into operation yet —
               {' '}{notReady.map(ac => `${ac.registration} (no ${missingFor(ac).join(', no ')})`).join(', ')}.
               The schedules are written either way; whatever is still missing leaves that aircraft grounded.
-              {needCrew.length > 0 && (
-                <button className="ag-link-btn" onClick={() => openCrewModal(needCrew)}>
-                  Assign crew
-                </button>
-              )}
             </div>
           )}
 
@@ -948,6 +936,23 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
               ⚠ {activeTargets.length} of the selected aircraft {activeTargets.length === 1 ? 'is' : 'are'} operating.
               Writing grounds {activeTargets.length === 1 ? 'it' : 'them'}, cancels the flights already generated
               from the old schedule and puts {activeTargets.length === 1 ? 'it' : 'them'} back into service afterwards.
+            </div>
+          )}
+
+          {needCrew.length > 0 && crewQuote && (crewHireable.length > 0 || crewBlocked.length > 0) && (
+            <div className="ag-note" style={{ marginTop: '1rem' }}>
+              {crewHireable.length > 0 && (
+                <>
+                  Crew is hired with the copy for {crewHireable.length} aircraft:{' '}
+                  <strong>{crewTotals.cockpit} cockpit + {crewTotals.cabin} cabin crew</strong>,
+                  {' '}${crewTotals.weekly.toLocaleString()} / week in wages.
+                </>
+              )}
+              {crewBlocked.length > 0 && (
+                <div style={{ marginTop: crewHireable.length ? 4 : 0 }}>
+                  No crew for {crewBlocked.map(q => `${q.registration} (${q.reason})`).join(', ')}.
+                </div>
+              )}
             </div>
           )}
 
@@ -964,84 +969,6 @@ function CopyScheduleTab({ fleet, airports, airportName, headers, setError, setS
       </section>
 
 
-      {/* ── Crew dialog ─────────────────────────────────────────────────── */}
-      {crewModal && (
-        <div className="ag-modal-overlay" onClick={() => !crewHiring && setCrewModal(null)}>
-          <div className="ag-modal" onClick={e => e.stopPropagation()}>
-            <div className="ag-modal-hd">
-              <h2>Assign crew</h2>
-              <button className="ag-modal-x" onClick={() => !crewHiring && setCrewModal(null)}>×</button>
-            </div>
-            <div className="ag-modal-body">
-              <p className="ag-modal-lead">
-                An aircraft needs a crew before it can operate. Hiring assigns cabin and cockpit crew
-                to each aircraft below and adds their wages to the weekly payroll.
-              </p>
-
-              {crewLoading && <div className="ag-hint">Pricing crew…</div>}
-              {crewError && <div className="ag-alert ag-alert--error">{crewError}</div>}
-
-              {crewQuotes && (
-                <table className="ag-ovtable">
-                  <thead>
-                    <tr>
-                      <th>Aircraft</th><th>Type rating</th>
-                      <th style={{ textAlign: 'right' }}>Cabin</th>
-                      <th style={{ textAlign: 'right' }}>Cockpit</th>
-                      <th style={{ textAlign: 'right' }}>Weekly wages</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {crewQuotes.quotes.map(q => (
-                      <tr key={q.aircraft_id} className={q.can_hire ? undefined : 'ag-quote--off'}>
-                        <td>
-                          <span className="ag-ovreg">{q.registration}</span>
-                          {q.name && <span className="ag-ovname"> · {q.name}</span>}
-                          {!q.can_hire && <div className="ag-quote-reason">{q.reason}</div>}
-                        </td>
-                        <td className="ag-ovtype">{q.type_rating}</td>
-                        <td style={{ textAlign: 'right' }}>{q.can_hire ? q.cabin_count : '—'}</td>
-                        <td style={{ textAlign: 'right' }}>{q.can_hire ? q.cockpit_count : '—'}</td>
-                        <td style={{ textAlign: 'right' }} className="ag-mono">
-                          {q.can_hire ? `$${q.weekly_cost.toLocaleString()}` : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-
-              {crewQuotes && (
-                <div className="ag-note" style={{ marginTop: '1rem' }}>
-                  Crew already on the payroll but not deployed is used first, so the airline's total
-                  wage bill may rise by less than the sum above.
-                </div>
-              )}
-
-              {crewQuotes?.quotes.some(q => !q.can_hire && q.reason?.startsWith('No cabin profile')) && (
-                <div className="ag-note ag-note--warn" style={{ marginTop: '0.75rem' }}>
-                  ⚠ Cabin crew is sized from the cabin, so an aircraft without a cabin profile cannot be
-                  crewed here. Assign one on the fleet list, then come back.
-                </div>
-              )}
-            </div>
-            <div className="ag-modal-ft">
-              <span className="ag-modal-total">
-                {crewQuotes ? `$${crewQuotes.weekly_cost.toLocaleString()} / week` : ''}
-              </span>
-              <button className="ag-btn-cancel" onClick={() => setCrewModal(null)} disabled={crewHiring}>
-                Close
-              </button>
-              <button className="ag-btn-primary" onClick={hireCrew}
-                disabled={crewHiring || !crewQuotes || !crewQuotes.quotes.some(q => q.can_hire)}>
-                {crewHiring
-                  ? 'Hiring…'
-                  : `Hire crew for ${(crewQuotes?.quotes || []).filter(q => q.can_hire).length} aircraft`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 }

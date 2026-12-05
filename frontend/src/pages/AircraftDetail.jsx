@@ -1148,16 +1148,57 @@ function AircraftDetail({ aircraftId, airline, onBack, onNavigateToAirport }) {
     setPendingCpChangeId(null);
   };
 
-  const handleNameSave = async () => {
-    if (editName === (aircraft?.name || '')) return;
+  // Name suggestion from the weekly schedule, in the player's own pattern:
+  // destinations in week order joined by "/", then "-HOME-N", e.g.
+  // "MRU/MLE/GMP/DUR/SIN/PVG-LHR-1". N is the lowest number no other aircraft
+  // of the airline uses with the same prefix (the aircraft's own number is kept).
+  const [fleetNames, setFleetNames] = useState(null);
+  useEffect(() => {
+    if (!schedule.length || fleetNames) return;
+    fetch(`${API_URL}/api/aircraft/fleet`, { headers })
+      .then(r => r.json())
+      .then(d => setFleetNames((Array.isArray(d) ? d : d.fleet || [])
+        .filter(a => Number(a.id) !== Number(aircraftId)).map(a => (a.name || '').trim())))
+      .catch(() => setFleetNames([]));
+  }, [schedule.length, fleetNames, aircraftId]);
+  const nameSuggestion = useMemo(() => {
+    const home = aircraft?.home_airport;
+    if (!home || !schedule.length) return null;
+    const legs = schedule
+      .filter(e => !e.is_transfer)
+      .map(e => ({ ...e, pos: e.day_of_week * 1440 + (parseHM(e.departure_time) ?? 0) }))
+      .sort((a, b) => a.pos - b.pos);
+    const dests = [];
+    for (const l of legs) {
+      for (const code of [l.departure_airport, l.arrival_airport]) {
+        if (code && code !== home && !dests.includes(code)) dests.push(code);
+      }
+    }
+    if (!dests.length) return null;
+    const prefix = `${dests.join('/')}-${home}-`;
+    const own = (aircraft?.name || '').trim();
+    if (own.startsWith(prefix) && /^\d+$/.test(own.slice(prefix.length))) return own;
+    const taken = new Set((fleetNames || [])
+      .filter(n => n.startsWith(prefix))
+      .map(n => parseInt(n.slice(prefix.length), 10))
+      .filter(Number.isFinite));
+    let n = 1;
+    while (taken.has(n)) n++;
+    return `${prefix}${n}`;
+  }, [schedule, aircraft?.home_airport, aircraft?.name, fleetNames]);
+
+  const handleNameSave = async (nameArg) => {
+    const name = typeof nameArg === 'string' ? nameArg : editName;
+    if (name === (aircraft?.name || '')) return;
     setNameSaving(true);
     try {
       const res = await fetch(`${API_URL}/api/aircraft/${aircraftId}/name`, {
-        method: 'PATCH', headers: jsonHeaders, body: JSON.stringify({ name: editName })
+        method: 'PATCH', headers: jsonHeaders, body: JSON.stringify({ name })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      setAircraft(prev => ({ ...prev, name: editName }));
+      setEditName(name);
+      setAircraft(prev => ({ ...prev, name }));
       setSuccess('Name gespeichert'); setTimeout(() => setSuccess(''), 3000);
     } catch (err) { setError(err.message); }
     finally { setNameSaving(false); }
@@ -2460,9 +2501,17 @@ function AircraftDetail({ aircraftId, airline, onBack, onNavigateToAirport }) {
                     <td className="ad-it-val">
                       <input type="text" className="ad-name-inp" value={editName}
                         onChange={e => setEditName(e.target.value)}
-                        onBlur={handleNameSave}
+                        onBlur={() => handleNameSave()}
                         onKeyDown={e => e.key === 'Enter' && handleNameSave()}
                         placeholder="Set a name…" disabled={nameSaving} />
+                      {nameSuggestion && nameSuggestion !== editName && fleetNames && (
+                        <button type="button" className="ad-name-suggest" disabled={nameSaving}
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={() => handleNameSave(nameSuggestion)}
+                          title="Name built from the weekly schedule: destinations, home base, number">
+                          Suggest: <strong>{nameSuggestion}</strong>
+                        </button>
+                      )}
                     </td>
                   </tr>
                   <tr>
@@ -4491,6 +4540,9 @@ const styles = `
     font-family: inherit;
   }
   .ad-name-inp:focus { border-color: #2C2C2C; }
+  .ad-name-suggest { display: block; max-width: 100%; margin-top: 4px; padding: 0; border: none; background: none; color: #888; font-size: 0.72rem; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ad-name-suggest strong { color: #2C2C2C; font-weight: 600; }
+  .ad-name-suggest:hover strong { text-decoration: underline; }
   .ad-it-select {
     width: 100%; padding: 0.3rem 0.5rem; border: 1px solid #E0E0E0;
     border-radius: 4px; font-size: 0.85rem; color: #2C2C2C; background: white;
